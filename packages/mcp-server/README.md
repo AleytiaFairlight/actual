@@ -1,0 +1,177 @@
+# @actual-app/mcp-server
+
+An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that
+gives AI assistants (Claude, Dahlia, Codex, any MCP client) full **read and
+write** access to your Actual Budget data.
+
+Built on [`@actual-app/api`](../api), so it works with both local budget files
+and budgets on a self-hosted sync server. It exposes ~70 tools: one dedicated
+tool per API method plus a generic `run_query` escape hatch for anything else.
+
+## Install & build
+
+```bash
+# from the repository root
+yarn install
+yarn build:mcp
+```
+
+The self-contained server binary is `packages/mcp-server/dist/index.cjs`
+(`node_modules/.bin/actual-mcp` once linked/published). It bundles
+`@actual-app/api` and loot-core, and carries the database migrations next to
+it, so it runs anywhere Node 22+ does.
+
+## Configuration
+
+All configuration comes from environment variables (the same ones
+`@actual-app/api` uses):
+
+| Variable                  | Purpose                                                        |
+| ------------------------- | -------------------------------------------------------------- |
+| `ACTUAL_DATA_DIR`         | Local mode: directory with your budget files                   |
+| `ACTUAL_SERVER_URL`       | Server mode: URL of a running Actual sync server               |
+| `ACTUAL_PASSWORD`         | Server password                                                |
+| `ACTUAL_SESSION_TOKEN`    | Server session token (instead of password)                     |
+| `ACTUAL_BUDGET_SYNC_ID`   | Budget to open (file id locally, sync id on the server)        |
+| `ACTUAL_BUDGET_PASSWORD`  | Password of an encrypted server budget                         |
+| `ACTUAL_MCP_READONLY`     | `1` disables every write tool                                  |
+| `ACTUAL_MCP_VERBOSE`      | `1` restores loot-core's verbose logging (stderr)              |
+| `ACTUAL_MCP_HTTP_PORT`    | Serve streamable HTTP on this port instead of stdio            |
+
+Without `ACTUAL_BUDGET_SYNC_ID` the most recently opened budget is loaded
+automatically.
+
+> **Local mode + desktop app**: Actual keeps its SQLite database open in WAL
+> mode, so the MCP server can open the same file. To be safe, prefer server
+> mode (`ACTUAL_SERVER_URL` + password) when the desktop app is running, or
+> run the MCP server against a separate copy of the data directory.
+
+## Usage
+
+### stdio (default — Claude Code, Claude Desktop, most agents)
+
+```json
+{
+  "mcpServers": {
+    "actual": {
+      "command": "node",
+      "args": ["/path/to/actual/packages/mcp-server/dist/index.cjs"],
+      "env": {
+        "ACTUAL_DATA_DIR": "/path/to/actual-data"
+      }
+    }
+  }
+}
+```
+
+Server mode:
+
+```json
+{
+  "mcpServers": {
+    "actual": {
+      "command": "node",
+      "args": ["/path/to/actual/packages/mcp-server/dist/index.cjs"],
+      "env": {
+        "ACTUAL_SERVER_URL": "http://localhost:5006",
+        "ACTUAL_PASSWORD": "my-password",
+        "ACTUAL_BUDGET_SYNC_ID": "my-budget-sync-id"
+      }
+    }
+  }
+}
+```
+
+### HTTP (remote clients / agents on another host)
+
+```bash
+ACTUAL_SERVER_URL=http://localhost:5006 ACTUAL_PASSWORD=... \
+  node packages/mcp-server/dist/index.cjs --http-port 3000
+# endpoint: http://127.0.0.1:3000/mcp
+```
+
+## Tool overview
+
+Amounts are **integers in minor units** (₱125.50 → `12550`); the
+`amount_to_integer` / `integer_to_amount` tools convert both ways. Entities are
+referenced by their UUID ids; `get_id_by_name` resolves names to ids.
+
+**Read** — `list_budgets`, `load_budget`, `get_accounts`,
+`get_account_balance`, `get_account_groups`, `get_transactions`,
+`get_categories`, `get_category_groups`, `get_payees`, `get_common_payees`,
+`get_rules`, `get_payee_rules`, `get_schedules`, `get_schedule_dates`,
+`get_tags`, `get_budget_months`, `get_budget_month`,
+`get_category_template_amount`, `get_category_automations`,
+`get_category_automation_cleanup`, `get_automation_cleanup_groups`, `get_note`,
+`get_preferences`, `get_dashboard_pages`, `get_dashboard_widgets`,
+`get_server_version`, `get_id_by_name`, `sync`, `export_budget`,
+`import_budget`, `run_query` (generic AQL).
+
+**Write** — `create/update/delete` for accounts, account groups, categories,
+category groups, payees, rules, schedules, tags; `add_transactions`,
+`import_transactions`, `update_transaction`, `delete_transaction`,
+`merge_transactions`, `merge_payees`, `close_account`, `reopen_account`,
+`set_budget_amount`, `set_budget_carryover`, `apply_category_template`,
+`hold_budget_for_next_month`, `reset_budget_hold`, `update_note`,
+`set_preference`, `set_category_automations`,
+`set_category_automation_cleanup`, `create_automation_cleanup_group`,
+dashboard page create/rename/delete/reset, `run_bank_sync`,
+`import_statement`.
+
+### `run_query`
+
+Escape hatch with full read access to the AQL schema (accounts, transactions,
+categories, payees, schedules, rules, notes, ...):
+
+```json
+{
+  "name": "run_query",
+  "arguments": {
+    "query": {
+      "table": "transactions",
+      "filter": { "account": "<account-id>", "date": { "$gte": "2026-01-01" } },
+      "select": "*",
+      "orderBy": { "date": "desc" },
+      "limit": 50
+    }
+  }
+}
+```
+
+### `import_statement` — GoTyme / GCash / Maya CSV
+
+GoTyme, GCash and Maya do not expose personal open-banking APIs, but all three
+can export transaction history as CSV (GCash via the emailed "Request
+Transaction History" file, GoTyme and Maya via in-app exports).
+`import_statement` parses and imports those files with reconciliation:
+
+```json
+{
+  "name": "import_statement",
+  "arguments": {
+    "accountId": "<account-id>",
+    "filepath": "/downloads/gcash-transactions.csv",
+    "format": "auto",
+    "dryRun": true
+  }
+}
+```
+
+Presets (`gcash`, `gotyme`, `maya`) cover the common column layouts; every
+mapping (`dateColumn`, `payeeColumn`, `debitColumn`, ...) can be overridden
+per call since the apps occasionally change their export formats.
+
+## Security
+
+- In read-only mode (`ACTUAL_MCP_READONLY=1`) every write tool is disabled.
+- stdio is local-only; the HTTP transport binds to `127.0.0.1` — put a
+  reverse proxy with auth in front if you expose it remotely.
+- Anyone with access to the server has the same power as the budget owner:
+  the same trust model as the Actual API itself.
+
+## Development
+
+```bash
+yarn workspace @actual-app/mcp-server test
+yarn workspace @actual-app/mcp-server typecheck
+```

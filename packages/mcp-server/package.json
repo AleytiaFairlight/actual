@@ -1,0 +1,41 @@
+{
+  "name": "@actual-app/mcp-server",
+  "version": "26.12.0",
+  "description": "MCP (Model Context Protocol) server for Actual Budget: full read/write access for AI assistants",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/actualbudget/actual.git",
+    "directory": "packages/mcp-server"
+  },
+  "bin": {
+    "actual-mcp": "./dist/index.cjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "vitest --run",
+    "typecheck": "tsgo -b"
+  },
+  "dependencies": {
+    "@actual-app/api": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "csv-parse": "^7.0.3",
+    "zod": "^4.2.1"
+  },
+  "devDependencies": {
+    "@actual-app/core": "workspace:*",
+    "@actual-app/vite-plugin-peggy": "workspace:*",
+    "@types/node": "^22.20.5",
+    "@typescript/native-preview": "beta",
+    "rollup-plugin-visualizer": "^7.1.1",
+    "vite": "^8.3.4",
+    "vitest": "^5.0.4"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

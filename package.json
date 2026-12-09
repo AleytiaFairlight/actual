@@ -44,6 +44,7 @@
     "build:mobile": "yarn build --scope=mobile-client",
     "release:android": "yarn build:browser --mobile && yarn workspace mobile-client release:android",
     "build:cli": "yarn build --scope=@actual-app/cli",
+    "build:mcp": "yarn build --scope=@actual-app/mcp-server",
     "build:docs": "yarn workspace docs build",
     "build:storybook": "yarn workspace @actual-app/components build:storybook",
     "deploy:docs": "yarn workspace docs deploy",

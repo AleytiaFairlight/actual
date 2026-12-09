@@ -1,0 +1,328 @@
+import fs from 'node:fs/promises';
+
+import { parse as csvParse } from 'csv-parse/sync';
+
+/**
+ * Statement import for Philippine wallets and banks.
+ *
+ * GoTyme, GCash and Maya do not expose personal open-banking APIs, but all
+ * three can export transaction history as CSV (GCash via the emailed
+ * "Request Transaction History" file, GoTyme and Maya via in-app exports).
+ * This module parses those files into transactions that can be imported
+ * straight into an Actual account, and is the backbone of the
+ * `import_statement` MCP tool.
+ *
+ * Column layouts drift between app versions, so every preset is a
+ * documented best-effort default that callers can override field by field.
+ */
+
+export type StatementFormat = 'auto' | 'gcash' | 'gotyme' | 'maya' | 'generic';
+
+export type StatementMapping = {
+  /** CSV delimiter. */
+  delimiter?: string;
+  /** Lines to skip at the start of the file (titles, balances...). */
+  skipStartLines?: number;
+  /** Lines to skip at the end of the file (footers, totals...). */
+  skipEndLines?: number;
+  /** Column name holding the transaction date. */
+  dateColumn?: string;
+  /** Date format, e.g. `yyyy-MM-dd`, `MM/dd/yyyy`, `dd/MM/yyyy`, `yyyy-MM-dd HH:mm:ss`. */
+  dateFormat?: string;
+  /** Column name holding the payee / description. */
+  payeeColumn?: string;
+  /** Column name holding extra notes / reference number. */
+  notesColumn?: string;
+  /** Column name holding the debit (money out) amount. */
+  debitColumn?: string;
+  /** Column name holding the credit (money in) amount. */
+  creditColumn?: string;
+  /**
+   * Column name holding a signed amount. When both a signed amount and
+   * debit/credit columns exist, the signed amount wins.
+   */
+  amountColumn?: string;
+  /** A unique bank reference column, used as `imported_id`. */
+  referenceColumn?: string;
+};
+
+export type ParsedStatementTransaction = {
+  date: string;
+  amount: number;
+  payee_name: string;
+  imported_payee: string;
+  notes: string | null;
+  imported_id: string | null;
+};
+
+type CsvRecord = Record<string, string>;
+
+const PRESETS: Record<Exclude<StatementFormat, 'auto' | 'generic'>, StatementMapping> = {
+  // GCash "Transaction History" CSV, e.g. as emailed by the app:
+  // Date,Reference ID,Transaction Type,Description,Debit,Credit
+  gcash: {
+    skipStartLines: 0,
+    dateColumn: 'Date',
+    referenceColumn: 'Reference ID',
+    payeeColumn: 'Description',
+    notesColumn: 'Transaction Type',
+    debitColumn: 'Debit',
+    creditColumn: 'Credit',
+  },
+  // GoTyme app transaction export:
+  // Date,Description,Reference,Debit,Credit
+  gotyme: {
+    dateColumn: 'Date',
+    payeeColumn: 'Description',
+    notesColumn: 'Reference',
+    debitColumn: 'Debit',
+    creditColumn: 'Credit',
+  },
+  // Maya transaction history export:
+  // Date,Description,Reference,Debit,Credit
+  maya: {
+    dateColumn: 'Date',
+    payeeColumn: 'Description',
+    notesColumn: 'Reference',
+    debitColumn: 'Debit',
+    creditColumn: 'Credit',
+  },
+};
+
+const AUTO_FORMAT_GUESSES: Array<
+  [Exclude<StatementFormat, 'auto'>, string[]]
+> = [
+  ['gcash', ['reference id', 'transaction type']],
+  ['gotyme', ['gotyme', 'go save']],
+  ['maya', ['maya']],
+];
+
+function guessFormat(header: string[]): Exclude<StatementFormat, 'auto'> {
+  const lower = header.map(name => name.trim().toLowerCase());
+  for (const [format, markers] of AUTO_FORMAT_GUESSES) {
+    if (markers.some(marker => lower.some(name => name.includes(marker)))) {
+      return format;
+    }
+  }
+  return 'generic';
+}
+
+export function resolveMapping(
+  format: StatementFormat,
+  header: string[],
+  overrides: StatementMapping = {},
+): { mapping: StatementMapping; format: Exclude<StatementFormat, 'auto'> } {
+  const resolvedFormat = format === 'auto' ? guessFormat(header) : format;
+  const preset =
+    resolvedFormat === 'generic' ? {} : PRESETS[resolvedFormat];
+  return { mapping: { ...preset, ...overrides }, format: resolvedFormat };
+}
+
+const DATE_FORMATS = new Map<string, (value: string) => string>([
+  ['yyyy-MM-dd', parseYearFirstDate],
+  ['yyyy/MM/dd', parseYearFirstDate],
+  ['dd/MM/yyyy', parseDayFirstDate],
+  ['dd-MM-yyyy', parseDayFirstDate],
+  ['MM/dd/yyyy', parseMonthFirstDate],
+  ['MM-dd-yyyy', parseMonthFirstDate],
+]);
+
+function parseYearFirstDate(value: string): string {
+  const match = value.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (!match) {
+    throw new Error(`Cannot parse date: ${value}`);
+  }
+  return formatDate(match[1], match[2], match[3]);
+}
+
+function parseDayFirstDate(value: string): string {
+  const match = value.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (!match) {
+    throw new Error(`Cannot parse date: ${value}`);
+  }
+  return formatDate(match[3], match[2], match[1]);
+}
+
+function parseMonthFirstDate(value: string): string {
+  const match = value.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (!match) {
+    throw new Error(`Cannot parse date: ${value}`);
+  }
+  return formatDate(match[3], match[1], match[2]);
+}
+
+function formatDate(year: string, month: string, day: string): string {
+  return `${year.padStart(4, '0')}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+}
+
+function parseDate(value: string, format?: string): string {
+  const trimmed = value.trim();
+  const iso = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) {
+    return iso[1];
+  }
+  const parser = format ? DATE_FORMATS.get(format) : undefined;
+  if (parser) {
+    return parser(trimmed);
+  }
+  // Last resort: try every known format.
+  for (const fallback of DATE_FORMATS.values()) {
+    try {
+      return fallback(trimmed);
+    } catch {
+      // try the next one
+    }
+  }
+  throw new Error(`Cannot parse date: ${value}`);
+}
+
+function parseMoney(value: string): number | null {
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed === '-') {
+    return null;
+  }
+  const negative = trimmed.startsWith('(') || trimmed.includes('−') || trimmed.startsWith('-');
+  const cleaned = trimmed
+    .replace(/[^\d.,]/g, '')
+    .replace(/,/g, '');
+  const parsed = Number.parseFloat(cleaned);
+  if (Number.isNaN(parsed)) {
+    return null;
+  }
+  return negative ? -parsed : parsed;
+}
+
+/**
+ * Actual stores amounts as integers in minor units (₱125.50 → 12550),
+ * same convention as `amountToInteger` in the core library.
+ */
+function amountToInteger(amount: number): number {
+  return Math.round(amount * 100);
+}
+
+function cell(record: CsvRecord, column: string | undefined): string {
+  if (!column) {
+    return '';
+  }
+  return (record[column] ?? '').trim();
+}
+
+/**
+ * Parses CSV contents into import-ready transactions.
+ */
+export function parseStatementCsv(
+  contents: string,
+  options: StatementMapping & { format?: StatementFormat } = {},
+): { transactions: ParsedStatementTransaction[]; format: string } {
+  const delimiter = options.delimiter ?? ',';
+  const skipStart = Math.max(0, options.skipStartLines ?? 0);
+  const skipEnd = Math.max(0, options.skipEndLines ?? 0);
+
+  let body = contents;
+  if (skipStart > 0 || skipEnd > 0) {
+    const lines = contents.split(/\r?\n/);
+    const end = skipEnd > 0 ? lines.length - skipEnd : lines.length;
+    if (skipStart >= end) {
+      throw new Error('Cannot skip more lines than exist in the file');
+    }
+    body = lines.slice(skipStart, end).join('\n');
+  }
+
+  const rows: CsvRecord[] = csvParse(body, {
+    delimiter,
+    bom: true,
+    columns: true,
+    skip_empty_lines: true,
+    relax_column_count: true,
+    trim: true,
+  });
+
+  if (rows.length === 0) {
+    return { transactions: [], format: options.format ?? 'generic' };
+  }
+
+  const header = Object.keys(rows[0]);
+  const { mapping, format } = resolveMapping(
+    options.format ?? 'auto',
+    header,
+    options,
+  );
+
+  // Auto-detect common column names so the generic preset works without
+  // an explicit mapping for every file.
+  const autoDetect = (name: string | undefined, candidates: string[]) => {
+    const target = name?.trim().toLowerCase();
+    if (target) {
+      return header.find(column => column.trim().toLowerCase() === target);
+    }
+    return header.find(column =>
+      candidates.includes(column.trim().toLowerCase()),
+    );
+  };
+
+  const dateColumn = autoDetect(mapping.dateColumn, ['date', 'transaction date', 'posted date']);
+  const payeeColumn = autoDetect(mapping.payeeColumn, ['description', 'payee', 'merchant', 'details']);
+  const notesColumn = autoDetect(mapping.notesColumn, ['notes', 'reference', 'reference id', 'transaction type']);
+  const debitColumn = autoDetect(mapping.debitColumn, ['debit', 'withdrawal', 'money out']);
+  const creditColumn = autoDetect(mapping.creditColumn, ['credit', 'deposit', 'money in']);
+  const amountColumn = autoDetect(mapping.amountColumn, ['amount']);
+  const referenceColumn = autoDetect(mapping.referenceColumn, ['reference id', 'reference', 'transaction id']);
+
+  if (!dateColumn) {
+    throw new Error(
+      `Could not find a date column in the CSV. Header: ${header.join(', ')}. Pass dateColumn to point at the right column.`,
+    );
+  }
+
+  const hasAmount = Boolean(amountColumn || (debitColumn && creditColumn));
+  if (!hasAmount) {
+    throw new Error(
+      `Could not find amount columns in the CSV. Header: ${header.join(', ')}. Pass amountColumn, or debitColumn and creditColumn.`,
+    );
+  }
+
+  const transactions: ParsedStatementTransaction[] = [];
+
+  for (const record of rows) {
+    const debit = amountColumn
+      ? null
+      : parseMoney(cell(record, debitColumn));
+    const credit = amountColumn
+      ? null
+      : parseMoney(cell(record, creditColumn));
+    const signed = amountColumn
+      ? parseMoney(cell(record, amountColumn))
+      : null;
+
+    const amount = signed ?? (debit !== null ? -debit : (credit ?? 0));
+
+    const date = parseDate(cell(record, dateColumn), mapping.dateFormat);
+
+    const payee = cell(record, payeeColumn);
+    const notes = cell(record, notesColumn);
+    const reference = cell(record, referenceColumn);
+
+    transactions.push({
+      date,
+      amount: amountToInteger(amount),
+      payee_name: payee || 'Unknown payee',
+      imported_payee: payee || notes || 'Unknown payee',
+      notes: notes || null,
+      imported_id: reference || null,
+    });
+  }
+
+  return { transactions, format };
+}
+
+/**
+ * Reads a statement file from disk and parses it. Supported extensions:
+ * `.csv` and `.tsv` (anything else is treated as CSV).
+ */
+export async function parseStatementFile(
+  filepath: string,
+  options: StatementMapping & { format?: StatementFormat } = {},
+): Promise<{ transactions: ParsedStatementTransaction[]; format: string }> {
+  const contents = await fs.readFile(filepath, 'utf-8');
+  return parseStatementCsv(contents, options);
+}

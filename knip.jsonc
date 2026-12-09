@@ -60,6 +60,10 @@
       "ignoreBinaries": ["bin/update-client"],
       "ignoreDependencies": ["better-sqlite3"],
     },
+    "packages/mcp-server": {
+      "entry": ["src/index.ts", "src/server.ts"],
+      "ignore": ["dist/**"],
+    },
     "packages/docs": {
       "entry": [
         "src/theme/**/*.{ts,tsx,js,jsx}",
