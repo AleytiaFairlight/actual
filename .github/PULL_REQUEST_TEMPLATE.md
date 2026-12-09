@@ -12,6 +12,12 @@
 
 <!-- What does this PR do? AI tools may write this section and "Testing", but keep them short: at most 150 words in total. -->
 
+## Commits
+
+<!-- Detail the changes for EACH commit in this PR, one bullet per commit: -->
+<!-- - `<short-sha>` subject: what changed and why. -->
+<!-- Every commit must be described here; undescribed commits get a review request. -->
+
 ## Related issue(s)
 
 <!-- e.g. Fixes #123, Relates to #456 -->
@@ -19,6 +25,7 @@
 ## Testing
 
 <!-- Step-by-step instructions a maintainer can follow to see the change for themselves, as a numbered list: where to go, what to click or run, and what they should see at each step. Not a list of the commands or tools you ran. -->
+<!-- CI must pass before merge. -->
 
 ## Proof
 
@@ -31,5 +38,7 @@
 - [ ] Release notes added (see link above)
 - [ ] No obvious regressions in affected areas
 - [ ] Self-review has been performed - I have read every line of this diff and can explain what each change does and why it is needed
+- [ ] Each commit is described above
+- [ ] CI is green
 
 <!--- actual-bot-sections --->
