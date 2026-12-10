@@ -36,6 +36,7 @@ All configuration comes from environment variables (the same ones
 | `ACTUAL_BUDGET_PASSWORD`  | Password of an encrypted server budget                         |
 | `ACTUAL_MCP_READONLY`     | `1` disables every write tool                                  |
 | `ACTUAL_MCP_VERBOSE`      | `1` restores loot-core's verbose logging (stderr)              |
+| `ACTUAL_MCP_TLS_INSECURE` | `1` accepts self-signed TLS certs (self-hosted servers)        |
 | `ACTUAL_MCP_HTTP_PORT`    | Serve streamable HTTP on this port instead of stdio            |
 
 Without `ACTUAL_BUDGET_SYNC_ID` the most recently opened budget is loaded
@@ -138,11 +139,11 @@ categories, payees, schedules, rules, notes, ...):
 }
 ```
 
-### `import_statement` — GoTyme / GCash / Maya CSV
+### `import_statement` — GoTyme / GCash / Maya
 
-GoTyme, GCash and Maya do not expose personal open-banking APIs, but all three
-can export transaction history as CSV (GCash via the emailed "Request
-Transaction History" file, GoTyme and Maya via in-app exports).
+GoTyme, GCash and Maya do not expose personal open-banking APIs, but all can
+export their transaction history (GCash via the emailed "Request Transaction
+History" CSV, GoTyme via e-statement PDFs, Maya via in-app exports).
 `import_statement` parses and imports those files with reconciliation:
 
 ```json
@@ -150,16 +151,25 @@ Transaction History" file, GoTyme and Maya via in-app exports).
   "name": "import_statement",
   "arguments": {
     "accountId": "<account-id>",
-    "filepath": "/downloads/gcash-transactions.csv",
-    "format": "auto",
+    "filepath": "/downloads/gotyme-statement.pdf",
     "dryRun": true
   }
 }
 ```
 
-Presets (`gcash`, `gotyme`, `maya`) cover the common column layouts; every
-mapping (`dateColumn`, `payeeColumn`, `debitColumn`, ...) can be overridden
-per call since the apps occasionally change their export formats.
+- **GoTyme e-statement PDFs** are auto-detected: both the everyday "Deposit
+  account" and "GoalSave" savings layouts, with multi-line description cells,
+  thousands-separated amounts, and PDFs that hold several statements back to
+  back (multiple savings goals). Balances and every row are reconciled on
+  import; re-importing the same PDF is a no-op (statement doc id + row index
+  form the dedup id).
+- **CSV presets** (`gcash`, `gotyme`, `maya`) cover the common column layouts;
+  every mapping (`dateColumn`, `payeeColumn`, `debitColumn`, ...) can be
+  overridden per call since the apps occasionally change their export formats.
+- `dryRun: true` returns the parsed transactions **plus a write-free match
+  preview** (`preview.added` / `preview.updated`) showing exactly which
+  existing transactions would be merged — handy for comparing manual entry
+  against a bank statement before importing.
 
 ## Security
 

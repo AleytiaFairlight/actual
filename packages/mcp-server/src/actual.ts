@@ -29,6 +29,12 @@ export type ActualConnectionConfig = {
   budgetSyncId?: string;
   /** Server mode: password of an encrypted server budget. */
   budgetPassword?: string;
+  /**
+   * Accept self-signed TLS certificates on the server connection
+   * (self-hosted servers on the local network). Maps to
+   * NODE_TLS_REJECT_UNAUTHORIZED=0 for this process.
+   */
+  tlsInsecure?: boolean;
 };
 
 export function getConnectionConfigFromEnv(
@@ -41,9 +47,9 @@ export function getConnectionConfigFromEnv(
     sessionToken: env.ACTUAL_SESSION_TOKEN,
     budgetSyncId: env.ACTUAL_BUDGET_SYNC_ID,
     budgetPassword: env.ACTUAL_BUDGET_PASSWORD,
+    tlsInsecure: env.ACTUAL_MCP_TLS_INSECURE === '1',
   };
 }
-
 export type ActualSession = {
   mode: 'local' | 'server';
   budgetId: string | null;
@@ -122,17 +128,29 @@ export class ActualClient {
     let budgetId: string | null = null;
     let budgetName: string | null = null;
 
+    const findLocalBudget = (syncId: string) =>
+      api
+        .getBudgets()
+        .then(budgets =>
+          budgets.find(
+            file =>
+              file.state !== 'remote' &&
+              (file.groupId === syncId || file.cloudFileId === syncId),
+          ),
+        );
+
     if (budgetSyncId) {
       if (serverURL) {
         // Server files are downloaded by sync id before they can be opened.
         await api.downloadBudget(budgetSyncId, {
           password: budgetPassword,
         });
-        budgetId = budgetSyncId;
+        const local = await findLocalBudget(budgetSyncId);
+        budgetId = local?.id ?? budgetSyncId;
       } else {
         budgetId = budgetSyncId;
-        await api.loadBudget(budgetId);
       }
+      await api.loadBudget(budgetId);
     } else {
       const budgets = await api.getBudgets();
       if (budgets.length > 0) {
@@ -152,11 +170,12 @@ export class ActualClient {
             [...local].sort(byLastOpened)[0] ??
             [...budgets].sort(byLastOpened)[0];
 
-          if (chosen.state === 'remote' && chosen.cloudFileId) {
-            await api.downloadBudget(chosen.cloudFileId, {
+          if (chosen.state === 'remote' && chosen.groupId) {
+            await api.downloadBudget(chosen.groupId, {
               password: budgetPassword,
             });
-            budgetId = chosen.cloudFileId;
+            const downloaded = await findLocalBudget(chosen.groupId);
+            budgetId = downloaded?.id ?? chosen.cloudFileId ?? null;
           } else {
             budgetId = chosen.id ?? chosen.cloudFileId ?? null;
           }

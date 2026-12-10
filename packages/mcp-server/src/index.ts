@@ -139,6 +139,12 @@ async function runHttp(port: number, readonly: boolean): Promise<void> {
 async function main(): Promise<void> {
   const { httpPort, readonly } = parseArgs(process.argv.slice(2));
 
+  // Self-hosted servers often use self-signed certificates; the operator
+  // opts in with ACTUAL_MCP_TLS_INSECURE=1. Set before any network use.
+  if (process.env.ACTUAL_MCP_TLS_INSECURE === '1') {
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  }
+
   if (httpPort !== null) {
     await runHttp(httpPort, readonly);
   } else {

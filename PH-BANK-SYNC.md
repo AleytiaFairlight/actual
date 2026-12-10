@@ -88,12 +88,22 @@ Key facts that shape every integration decision:
 ## 4. Recommendation
 
 **Phase 1 — today: statement import (Option A).**
-All three institutions can export transaction CSVs. Ship GCash/GoTyme/Maya
-presets so the files import with one tool call. In this fork this is already
-done: the MCP server's `import_statement` tool
-(`packages/mcp-server/src/statement-import.ts`) parses and reconciles the
-three formats (preset column mappings, auto-detection, per-call overrides).
-Schedule it with cron or let an agent call it after each download.
+All three institutions can export transaction data. Ship GCash/GoTyme/Maya
+presets so the files import with one tool call. In this fork this is done and
+deployed: the MCP server's `import_statement` tool
+(`packages/mcp-server/src/statement-import.ts`,
+`packages/mcp-server/src/gotyme-pdf.ts`) parses and reconciles
+
+- GoTyme e-statement **PDFs** (everyday "Deposit account" and "GoalSave"
+  layouts, multi-line description cells, multi-statement PDFs, balance
+  reconciliation, doc-id dedup),
+- GCash / GoTyme / Maya **CSV** exports (preset column mappings,
+  auto-detection, per-call overrides).
+
+`dryRun: true` returns a write-free match preview, which makes manual-entry
+audits easy: import a statement and see exactly which existing transactions
+would merge. (Validated Dec 2026 against a live server: 544 deposit + 123
+savings rows imported, 90 merged with existing manual entries.)
 
 **Phase 2 — the real "bank sync" (Option B, recommended).**
 Run a self-hosted SimpleFIN-compatible bridge with connectors for the three

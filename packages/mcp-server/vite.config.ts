@@ -26,7 +26,8 @@ function cleanOutputDirs() {
 }
 
 // Like the api package: the Node build reads migrations + the default DB
-// from disk relative to the bundle, so copy them next to it.
+// from disk relative to the bundle, so copy them next to it. pdf.js also
+// lazy-imports its worker from the bundle directory.
 function copyNodeRuntimeAssets() {
   return {
     name: 'copy-node-runtime-assets',
@@ -35,6 +36,11 @@ function copyNodeRuntimeAssets() {
         recursive: true,
       });
       fs.copyFileSync(defaultDbPath, path.join(distDir, 'default-db.sqlite'));
+
+      const workerPath = require.resolve(
+        'pdfjs-dist/legacy/build/pdf.worker.mjs',
+      );
+      fs.copyFileSync(workerPath, path.join(distDir, 'pdf.worker.mjs'));
     },
   };
 }

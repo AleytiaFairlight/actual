@@ -2,6 +2,11 @@ import fs from 'node:fs/promises';
 
 import { parse as csvParse } from 'csv-parse/sync';
 
+import {
+  parseGotymePdf,
+  type GotymeStatementPdf,
+} from './gotyme-pdf';
+
 /**
  * Statement import for Philippine wallets and banks.
  *
@@ -16,7 +21,13 @@ import { parse as csvParse } from 'csv-parse/sync';
  * documented best-effort default that callers can override field by field.
  */
 
-export type StatementFormat = 'auto' | 'gcash' | 'gotyme' | 'maya' | 'generic';
+export type StatementFormat =
+  | 'auto'
+  | 'gcash'
+  | 'gotyme'
+  | 'maya'
+  | 'generic'
+  | 'gotyme-pdf';
 
 export type StatementMapping = {
   /** CSV delimiter. */
@@ -49,15 +60,18 @@ export type StatementMapping = {
 export type ParsedStatementTransaction = {
   date: string;
   amount: number;
-  payee_name: string;
-  imported_payee: string;
+  payee_name: string | null;
+  imported_payee: string | null;
   notes: string | null;
   imported_id: string | null;
 };
 
 type CsvRecord = Record<string, string>;
 
-const PRESETS: Record<Exclude<StatementFormat, 'auto' | 'generic'>, StatementMapping> = {
+const PRESETS: Record<
+  Exclude<StatementFormat, 'auto' | 'generic' | 'gotyme-pdf'>,
+  StatementMapping
+> = {
   // GCash "Transaction History" CSV, e.g. as emailed by the app:
   // Date,Reference ID,Transaction Type,Description,Debit,Credit
   gcash: {
@@ -114,7 +128,9 @@ export function resolveMapping(
 ): { mapping: StatementMapping; format: Exclude<StatementFormat, 'auto'> } {
   const resolvedFormat = format === 'auto' ? guessFormat(header) : format;
   const preset =
-    resolvedFormat === 'generic' ? {} : PRESETS[resolvedFormat];
+    resolvedFormat === 'generic' || resolvedFormat === 'gotyme-pdf'
+      ? {}
+      : PRESETS[resolvedFormat];
   return { mapping: { ...preset, ...overrides }, format: resolvedFormat };
 }
 
@@ -316,13 +332,87 @@ export function parseStatementCsv(
 }
 
 /**
- * Reads a statement file from disk and parses it. Supported extensions:
- * `.csv` and `.tsv` (anything else is treated as CSV).
+ * Converts parsed GoTyme e-statement sections into import-ready
+ * transactions. Zero-amount rows are dropped; the section document id +
+ * row index form the `imported_id`, so re-importing the same PDF is a
+ * no-op.
+ */
+export function gotymeStatementToTransactions(
+  pdf: GotymeStatementPdf,
+): ParsedStatementTransaction[] {
+  const transactions: ParsedStatementTransaction[] = [];
+  for (const statement of pdf.sections) {
+    let rowIndex = 0;
+    for (const row of statement.transactions) {
+      if (row.credit === 0 && row.debit === 0) {
+        continue;
+      }
+      const details = row.details || null;
+      const amount =
+        row.credit !== 0
+          ? amountToInteger(row.credit)
+          : -amountToInteger(row.debit);
+      transactions.push({
+        date: row.date,
+        amount,
+        payee_name: details,
+        imported_payee: details,
+        notes: null,
+        imported_id: statement.docId
+          ? `gotyme:${statement.docId}:${rowIndex}`
+          : null,
+      });
+      rowIndex++;
+    }
+  }
+  return transactions;
+}
+
+/**
+ * Parses GoTyme e-statement PDF bytes into import-ready transactions.
+ */
+export async function parseStatementPdf(
+  buffer: Uint8Array,
+): Promise<{
+  transactions: ParsedStatementTransaction[];
+  format: string;
+  statement: GotymeStatementPdf;
+}> {
+  // pdf.js rejects Node Buffers, so always hand it a plain Uint8Array.
+  const statement = await parseGotymePdf(new Uint8Array(buffer));
+  return {
+    transactions: gotymeStatementToTransactions(statement),
+    format: 'gotyme-pdf',
+    statement,
+  };
+}
+
+export function isPdfBytes(buffer: Uint8Array): boolean {
+  return (
+    buffer.length > 4 &&
+    buffer[0] === 0x25 && // %
+    buffer[1] === 0x50 && // P
+    buffer[2] === 0x44 && // D
+    buffer[3] === 0x46 // F
+  );
+}
+
+/**
+ * Reads a statement file from disk and parses it. Supported formats:
+ * GoTyme e-statement PDFs (`.pdf`, auto-detected by content), plus
+ * `.csv`/`.tsv` transaction exports.
  */
 export async function parseStatementFile(
   filepath: string,
   options: StatementMapping & { format?: StatementFormat } = {},
-): Promise<{ transactions: ParsedStatementTransaction[]; format: string }> {
-  const contents = await fs.readFile(filepath, 'utf-8');
-  return parseStatementCsv(contents, options);
+): Promise<{
+  transactions: ParsedStatementTransaction[];
+  format: string;
+  statement?: GotymeStatementPdf;
+}> {
+  const bytes = await fs.readFile(filepath);
+  if (filepath.toLowerCase().endsWith('.pdf') || isPdfBytes(bytes)) {
+    return parseStatementPdf(bytes);
+  }
+  return parseStatementCsv(bytes.toString('utf-8'), options);
 }

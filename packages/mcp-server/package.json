@@ -24,6 +24,7 @@
     "@actual-app/api": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "csv-parse": "^7.0.3",
+    "pdfjs-dist": "^4.10.38",
     "zod": "^4.2.1"
   },
   "devDependencies": {

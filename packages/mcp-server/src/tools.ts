@@ -4,7 +4,12 @@ import { z } from 'zod/v4';
 
 import type { ActualClient } from './actual';
 import { buildQuery } from './query-json';
-import { parseStatementFile, parseStatementCsv } from './statement-import';
+import {
+  isPdfBytes,
+  parseStatementCsv,
+  parseStatementFile,
+  parseStatementPdf,
+} from './statement-import';
 
 /**
  * Every tool exposed by the MCP server. Read tools mirror the
@@ -1236,9 +1241,11 @@ export function registerTools(server: McpServer, options: ToolOptions) {
           .optional()
           .describe('Base64-encoded CSV contents (alternative to filepath).'),
         format: z
-          .enum(['auto', 'gcash', 'gotyme', 'maya', 'generic'])
+          .enum(['auto', 'gcash', 'gotyme', 'maya', 'generic', 'gotyme-pdf'])
           .optional()
-          .describe('Statement format. "auto" detects it from the header.'),
+          .describe(
+            'Statement format. "auto" detects it; "gotyme-pdf" parses GoTyme e-statement PDFs (also auto-detected).',
+          ),
         delimiter: z.string().optional(),
         skipStartLines: z.number().int().nonnegative().optional(),
         skipEndLines: z.number().int().nonnegative().optional(),
@@ -1300,33 +1307,47 @@ export function registerTools(server: McpServer, options: ToolOptions) {
 
         const parsed = filepath
           ? await parseStatementFile(filepath, { format, ...mapping })
-          : parseStatementCsv(
-              Buffer.from(base64 as string, 'base64').toString('utf-8'),
-              { format, ...mapping },
-            );
+          : await (async () => {
+              const bytes = Buffer.from(base64 as string, 'base64');
+              if (isPdfBytes(bytes)) {
+                return parseStatementPdf(bytes);
+              }
+              return parseStatementCsv(bytes.toString('utf-8'), {
+                format,
+                ...mapping,
+              });
+            })();
+
+        const toImport = parsed.transactions.map(transaction => ({
+          account: accountId,
+          date: transaction.date,
+          amount: transaction.amount,
+          payee_name: transaction.payee_name ?? undefined,
+          imported_payee: transaction.imported_payee ?? undefined,
+          notes: transaction.notes ?? undefined,
+          imported_id: transaction.imported_id ?? undefined,
+          cleared: defaultCleared ?? true,
+        }));
 
         if (dryRun) {
+          // Parse + a write-free reconciliation preview, so callers can see
+          // exactly which existing transactions would be matched/merged.
+          const preview = await api.importTransactions(accountId, toImport, {
+            defaultCleared,
+            dryRun: true,
+          });
           return {
             format: parsed.format,
+            statement: 'statement' in parsed ? parsed.statement : undefined,
             parsedTransactions: parsed.transactions,
-            preview: null,
+            preview,
           };
         }
 
-        const result = await api.importTransactions(
-          accountId,
-          parsed.transactions.map(transaction => ({
-            account: accountId,
-            date: transaction.date,
-            amount: transaction.amount,
-            payee_name: transaction.payee_name,
-            imported_payee: transaction.imported_payee,
-            notes: transaction.notes ?? undefined,
-            imported_id: transaction.imported_id ?? undefined,
-            cleared: defaultCleared ?? true,
-          })),
-          { defaultCleared, dryRun: false },
-        );
+        const result = await api.importTransactions(accountId, toImport, {
+          defaultCleared,
+          dryRun: false,
+        });
 
         return { format: parsed.format, ...result };
       },
