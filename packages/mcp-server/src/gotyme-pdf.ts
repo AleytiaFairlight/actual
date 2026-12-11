@@ -1,4 +1,4 @@
-import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { extractPdfLines } from './pdf-lines';
 
 /**
  * GoTyme Bank e-statement (PDF) parser.
@@ -88,61 +88,6 @@ function parseMoneyValue(value: string): number | null {
   return match ? parseAmount(match[1]) : null;
 }
 
-/**
- * Extracts per-line text from the PDF. Lines are grouped by their y
- * position so cells stay together, mirroring the visual table layout.
- */
-async function extractLines(buffer: Uint8Array): Promise<string[]> {
-  const doc = await getDocument({
-    data: buffer,
-    disableFontFace: true,
-    isEvalSupported: false,
-  }).promise;
-
-  const lines: string[] = [];
-  try {
-    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
-      const page = await doc.getPage(pageNumber);
-      const content = await page.getTextContent();
-
-      const items = (content.items as Array<{ str: string; transform: number[] }>)
-        .filter(item => item.str.trim().length > 0);
-
-      const pageLines: Array<Array<typeof items[number]>> = [];
-      let current: Array<typeof items[number]> = [];
-      let lastY: number | null = null;
-      for (const item of items) {
-        const y = item.transform[5];
-        if (lastY === null || Math.abs(y - lastY) < 2.5) {
-          current.push(item);
-        } else {
-          pageLines.push(current);
-          current = [item];
-        }
-        lastY = y;
-      }
-      if (current.length > 0) {
-        pageLines.push(current);
-      }
-
-      for (const line of pageLines) {
-        line.sort((a, b) => a.transform[4] - b.transform[4]);
-        lines.push(
-          line
-            .map(item => item.str)
-            .join(' | ')
-            .replace(/\s+/g, ' ')
-            .trim(),
-        );
-      }
-    }
-  } finally {
-    await doc.destroy();
-  }
-
-  return lines;
-}
-
 function formatDate(day: string, month: string, year: string): string {
   return `${year}-${String(MONTHS[month]).padStart(2, '0')}-${day.padStart(2, '0')}`;
 }
@@ -170,7 +115,7 @@ function newSection(): GotymeStatement {
 export async function parseGotymePdf(
   buffer: Uint8Array,
 ): Promise<GotymeStatementPdf> {
-  const lines = await extractLines(buffer);
+  const lines = await extractPdfLines(buffer);
 
   const sections: GotymeStatement[] = [];
   let section = newSection();

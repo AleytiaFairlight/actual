@@ -97,13 +97,19 @@ deployed: the MCP server's `import_statement` tool
 - GoTyme e-statement **PDFs** (everyday "Deposit account" and "GoalSave"
   layouts, multi-line description cells, multi-statement PDFs, balance
   reconciliation, doc-id dedup),
+- Maya e-statement **PDFs** ("Consumer Savings" with running-balance chain
+  validation, and "Maya Black Credit Card" with previous-balance/total-due
+  validation and sign flipping; late-posted rows dated before the period
+  start are handled),
 - GCash / GoTyme / Maya **CSV** exports (preset column mappings,
   auto-detection, per-call overrides).
 
 `dryRun: true` returns a write-free match preview, which makes manual-entry
 audits easy: import a statement and see exactly which existing transactions
-would merge. (Validated Dec 2026 against a live server: 544 deposit + 123
-savings rows imported, 90 merged with existing manual entries.)
+would merge. (Validated Dec 2026 against a live server: GoTyme 544 deposit +
+123 savings rows imported, 90 merged with existing manual entries; Maya
+822 savings + 426 credit-card rows imported, balances reconciling exactly
+to the statements.)
 
 **Phase 2 — the real "bank sync" (Option B, recommended).**
 Run a self-hosted SimpleFIN-compatible bridge with connectors for the three

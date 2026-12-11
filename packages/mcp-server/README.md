@@ -163,6 +163,13 @@ History" CSV, GoTyme via e-statement PDFs, Maya via in-app exports).
   back (multiple savings goals). Balances and every row are reconciled on
   import; re-importing the same PDF is a no-op (statement doc id + row index
   form the dedup id).
+- **Maya e-statement PDFs** are auto-detected too: "Consumer Savings"
+  statements (signed amounts, `Reference ID` + time lines, running-balance
+  chain validated on import) and "Maya Black Credit Card" statements
+  (transaction/posting date pairs, wrapped descriptions, foreign-currency
+  lines; previous balance + rows validated against the total due, with
+  overpaid months clamped to 0). Credit-card amounts are sign-flipped into
+  Actual convention (purchases out, bill payments in).
 - **CSV presets** (`gcash`, `gotyme`, `maya`) cover the common column layouts;
   every mapping (`dateColumn`, `payeeColumn`, `debitColumn`, ...) can be
   overridden per call since the apps occasionally change their export formats.

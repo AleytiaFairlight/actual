@@ -1241,10 +1241,19 @@ export function registerTools(server: McpServer, options: ToolOptions) {
           .optional()
           .describe('Base64-encoded CSV contents (alternative to filepath).'),
         format: z
-          .enum(['auto', 'gcash', 'gotyme', 'maya', 'generic', 'gotyme-pdf'])
+          .enum([
+            'auto',
+            'gcash',
+            'gotyme',
+            'maya',
+            'generic',
+            'gotyme-pdf',
+            'maya-savings-pdf',
+            'maya-creditcard-pdf',
+          ])
           .optional()
           .describe(
-            'Statement format. "auto" detects it; "gotyme-pdf" parses GoTyme e-statement PDFs (also auto-detected).',
+            'Statement format. "auto" detects it; PDF formats parse GoTyme, Maya Savings and Maya Credit Card e-statements (also auto-detected).',
           ),
         delimiter: z.string().optional(),
         skipStartLines: z.number().int().nonnegative().optional(),

@@ -6,6 +6,12 @@ import {
   parseGotymePdf,
   type GotymeStatementPdf,
 } from './gotyme-pdf';
+import {
+  parseMayaCreditCardPdf,
+  parseMayaSavingsPdf,
+  type MayaCreditCardStatement,
+  type MayaSavingsStatement,
+} from './maya-pdf';
 
 /**
  * Statement import for Philippine wallets and banks.
@@ -27,7 +33,9 @@ export type StatementFormat =
   | 'gotyme'
   | 'maya'
   | 'generic'
-  | 'gotyme-pdf';
+  | 'gotyme-pdf'
+  | 'maya-savings-pdf'
+  | 'maya-creditcard-pdf';
 
 export type StatementMapping = {
   /** CSV delimiter. */
@@ -69,7 +77,10 @@ export type ParsedStatementTransaction = {
 type CsvRecord = Record<string, string>;
 
 const PRESETS: Record<
-  Exclude<StatementFormat, 'auto' | 'generic' | 'gotyme-pdf'>,
+  Exclude<
+    StatementFormat,
+    'auto' | 'generic' | 'gotyme-pdf' | 'maya-savings-pdf' | 'maya-creditcard-pdf'
+  >,
   StatementMapping
 > = {
   // GCash "Transaction History" CSV, e.g. as emailed by the app:
@@ -128,7 +139,10 @@ export function resolveMapping(
 ): { mapping: StatementMapping; format: Exclude<StatementFormat, 'auto'> } {
   const resolvedFormat = format === 'auto' ? guessFormat(header) : format;
   const preset =
-    resolvedFormat === 'generic' || resolvedFormat === 'gotyme-pdf'
+    resolvedFormat === 'generic' ||
+    resolvedFormat === 'gotyme-pdf' ||
+    resolvedFormat === 'maya-savings-pdf' ||
+    resolvedFormat === 'maya-creditcard-pdf'
       ? {}
       : PRESETS[resolvedFormat];
   return { mapping: { ...preset, ...overrides }, format: resolvedFormat };
@@ -369,20 +383,139 @@ export function gotymeStatementToTransactions(
 }
 
 /**
- * Parses GoTyme e-statement PDF bytes into import-ready transactions.
+ * Converts a parsed Maya Savings statement into import-ready transactions.
+ * Amounts keep their statement sign. The running-balance chain is
+ * validated first: a parse that drifts from the statement's own balances
+ * throws instead of importing garbage. Zero-amount rows are dropped; the
+ * statement date + bank reference + row index form the dedup id (the same
+ * reference legitimately repeats for an interest credit and its tax).
+ */
+export function mayaSavingsToTransactions(
+  statement: MayaSavingsStatement,
+): ParsedStatementTransaction[] {
+  const opening =
+    statement.openingBalance ??
+    (statement.transactions[0]
+      ? statement.transactions[0].runningBalance -
+        statement.transactions[0].amount
+      : 0);
+
+  let expected = opening;
+  for (const row of statement.transactions) {
+    expected += row.amount;
+    if (Math.abs(expected - row.runningBalance) > 0.02) {
+      throw new Error(
+        `Maya Savings running-balance mismatch at ${row.date} "${row.details}": ` +
+          `expected ${expected.toFixed(2)}, statement shows ${row.runningBalance.toFixed(2)}`,
+      );
+    }
+  }
+
+  const transactions: ParsedStatementTransaction[] = [];
+  for (const row of statement.transactions) {
+    if (row.amount === 0) {
+      continue;
+    }
+    const index = transactions.length;
+    transactions.push({
+      date: row.date,
+      amount: amountToInteger(row.amount),
+      payee_name: row.details || null,
+      imported_payee: row.details || null,
+      notes: row.referenceId ? `Ref: ${row.referenceId}` : null,
+      imported_id: `maya-savings:${statement.accountLast4 ?? 'unknown'}:${
+        statement.statementDate ?? 'unknown'
+      }:${row.referenceId ?? 'noref'}:${index}`,
+    });
+  }
+  return transactions;
+}
+
+/**
+ * Converts a parsed Maya Credit Card statement into import-ready
+ * transactions. Statement signs are flipped into Actual credit-card
+ * convention: purchases (positive on the statement) become outflows and
+ * bill payments become inflows. The statement is validated first:
+ * previous balance + every row must land on the total due.
+ */
+export function mayaCreditCardToTransactions(
+  statement: MayaCreditCardStatement,
+): ParsedStatementTransaction[] {
+  if (statement.previousBalance !== null && statement.totalDue !== null) {
+    const sum = statement.transactions.reduce(
+      (acc, row) => acc + row.amount,
+      statement.previousBalance,
+    );
+    // A negative ending balance (overpayment) is shown as 0.00 due.
+    const expectedDue = Math.max(0, sum);
+    if (Math.abs(expectedDue - statement.totalDue) > 0.05) {
+      throw new Error(
+        `Maya Credit Card balance mismatch: previous ${statement.previousBalance} + rows = ${sum.toFixed(2)}, ` +
+          `statement total due is ${statement.totalDue}`,
+      );
+    }
+  }
+
+  return statement.transactions
+    .filter(row => row.amount !== 0)
+    .map((row, index) => ({
+      date: row.date,
+      amount: amountToInteger(-row.amount),
+      payee_name: row.details || null,
+      imported_payee: row.details || null,
+      notes: null,
+      imported_id: `maya-cc:${statement.cardLast4 ?? 'unknown'}:${
+        statement.billingDate ?? 'unknown'
+      }:${index}`,
+    }));
+}
+
+export type ParsedPdfStatement =
+  | GotymeStatementPdf
+  | MayaSavingsStatement
+  | MayaCreditCardStatement;
+
+/**
+ * Parses a PDF e-statement (GoTyme, Maya Savings or Maya Credit Card,
+ * auto-detected by content) into import-ready transactions.
  */
 export async function parseStatementPdf(
   buffer: Uint8Array,
 ): Promise<{
   transactions: ParsedStatementTransaction[];
   format: string;
-  statement: GotymeStatementPdf;
+  statement: ParsedPdfStatement;
 }> {
-  // pdf.js rejects Node Buffers, so always hand it a plain Uint8Array.
-  const statement = await parseGotymePdf(new Uint8Array(buffer));
+  // pdf.js transfers the buffer to its worker (detaching it), so every
+  // attempt needs a fresh copy.
+  const fresh = () => new Uint8Array(buffer);
+
+  try {
+    const statement = await parseGotymePdf(fresh());
+    return {
+      transactions: gotymeStatementToTransactions(statement),
+      format: 'gotyme-pdf',
+      statement,
+    };
+  } catch {
+    // Not a GoTyme statement: fall through to the Maya parsers.
+  }
+
+  try {
+    const statement = await parseMayaSavingsPdf(fresh());
+    return {
+      transactions: mayaSavingsToTransactions(statement),
+      format: 'maya-savings-pdf',
+      statement,
+    };
+  } catch {
+    // Not a Maya Savings statement: try the credit card parser.
+  }
+
+  const statement = await parseMayaCreditCardPdf(fresh());
   return {
-    transactions: gotymeStatementToTransactions(statement),
-    format: 'gotyme-pdf',
+    transactions: mayaCreditCardToTransactions(statement),
+    format: 'maya-creditcard-pdf',
     statement,
   };
 }
@@ -399,8 +532,8 @@ export function isPdfBytes(buffer: Uint8Array): boolean {
 
 /**
  * Reads a statement file from disk and parses it. Supported formats:
- * GoTyme e-statement PDFs (`.pdf`, auto-detected by content), plus
- * `.csv`/`.tsv` transaction exports.
+ * e-statement PDFs (GoTyme, Maya Savings, Maya Credit Card; `.pdf`,
+ * auto-detected by content), plus `.csv`/`.tsv` transaction exports.
  */
 export async function parseStatementFile(
   filepath: string,
@@ -408,7 +541,7 @@ export async function parseStatementFile(
 ): Promise<{
   transactions: ParsedStatementTransaction[];
   format: string;
-  statement?: GotymeStatementPdf;
+  statement?: ParsedPdfStatement;
 }> {
   const bytes = await fs.readFile(filepath);
   if (filepath.toLowerCase().endsWith('.pdf') || isPdfBytes(bytes)) {
