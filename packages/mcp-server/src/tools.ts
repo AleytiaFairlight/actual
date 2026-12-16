@@ -101,6 +101,10 @@ export function registerTools(server: McpServer, options: ToolOptions) {
     tool(options, async () => api.getBudgets()),
   );
 
+  // `load_budget` switches the session to another budget. That is a
+  // write-ish session mutation (and would escape an operator-pinned
+  // ACTUAL_BUDGET_SYNC_ID), so it is guarded like the other write tools:
+  // disabled in read-only mode.
   server.registerTool(
     'load_budget',
     {
@@ -110,7 +114,11 @@ export function registerTools(server: McpServer, options: ToolOptions) {
         budgetId: z.string().describe('Budget id to open.'),
       }),
     },
-    tool(options, async ({ budgetId }) => api.loadBudget(budgetId)),
+    tool(
+      options,
+      async ({ budgetId }) => api.loadBudget(budgetId),
+      guard(true),
+    ),
   );
 
   server.registerTool(
@@ -119,7 +127,7 @@ export function registerTools(server: McpServer, options: ToolOptions) {
       description:
         'Push local changes to the sync server (and pull remote ones). A no-op for purely local budgets.',
     },
-    tool(options, async () => api.sync()),
+    tool(options, async () => api.sync(), guard(true)),
   );
 
   server.registerTool(
@@ -163,19 +171,23 @@ export function registerTools(server: McpServer, options: ToolOptions) {
           .describe('Export type; inferred from the filename when omitted.'),
       }),
     },
-    tool(options, async ({ filepath, base64, filename, type }) => {
-      if (filepath && base64) {
-        throw new Error('Provide either `filepath` or `base64`, not both.');
-      }
-      if (!filepath && !base64) {
-        throw new Error('Provide either `filepath` or `base64`.');
-      }
-      const result = await api.importBudget(
-        filepath ?? Buffer.from(base64 as string, 'base64'),
-        { type, filename },
-      );
-      return result;
-    }),
+    tool(
+      options,
+      async ({ filepath, base64, filename, type }) => {
+        if (filepath && base64) {
+          throw new Error('Provide either `filepath` or `base64`, not both.');
+        }
+        if (!filepath && !base64) {
+          throw new Error('Provide either `filepath` or `base64`.');
+        }
+        const result = await api.importBudget(
+          filepath ?? Buffer.from(base64 as string, 'base64'),
+          { type, filename },
+        );
+        return result;
+      },
+      guard(true),
+    ),
   );
 
   // ---------------------------------------------------------------------
@@ -1216,8 +1228,11 @@ export function registerTools(server: McpServer, options: ToolOptions) {
         accountId: z.string().optional(),
       }),
     },
-    tool(options, async ({ accountId }) =>
-      accountId ? api.runBankSync({ accountId }) : api.runBankSync(),
+    tool(
+      options,
+      async ({ accountId }) =>
+        accountId ? api.runBankSync({ accountId }) : api.runBankSync(),
+      guard(true),
     ),
   );
 

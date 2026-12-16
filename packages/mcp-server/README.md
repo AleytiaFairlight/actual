@@ -107,7 +107,7 @@ Amounts are **integers in minor units** (₱125.50 → `12550`); the
 `amount_to_integer` / `integer_to_amount` tools convert both ways. Entities are
 referenced by their UUID ids; `get_id_by_name` resolves names to ids.
 
-**Read** — `list_budgets`, `load_budget`, `get_accounts`,
+**Read** — `list_budgets`, `get_accounts`,
 `get_account_balance`, `get_account_groups`, `get_transactions`,
 `get_categories`, `get_category_groups`, `get_payees`, `get_common_payees`,
 `get_rules`, `get_payee_rules`, `get_schedules`, `get_schedule_dates`,
@@ -115,10 +115,13 @@ referenced by their UUID ids; `get_id_by_name` resolves names to ids.
 `get_category_template_amount`, `get_category_automations`,
 `get_category_automation_cleanup`, `get_automation_cleanup_groups`, `get_note`,
 `get_preferences`, `get_dashboard_pages`, `get_dashboard_widgets`,
-`get_server_version`, `get_id_by_name`, `sync`, `export_budget`,
-`import_budget`, `run_query` (generic AQL).
+`get_server_version`, `get_id_by_name`, `export_budget`,
+`run_query` (generic AQL).
 
-**Write** — `create/update/delete` for accounts, account groups, categories,
+**Write** — `load_budget` (switching the session budget is treated as a
+write, so it is also disabled in read-only mode and cannot escape an
+operator-pinned `ACTUAL_BUDGET_SYNC_ID`), `sync`, `import_budget`,
+`create/update/delete` for accounts, account groups, categories,
 category groups, payees, rules, schedules, tags; `add_transactions`,
 `import_transactions`, `update_transaction`, `delete_transaction`,
 `merge_transactions`, `merge_payees`, `close_account`, `reopen_account`,

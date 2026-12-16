@@ -127,6 +127,9 @@ describe('MCP server', () => {
       'run_query',
       'import_statement',
       'run_bank_sync',
+      'load_budget',
+      'sync',
+      'import_budget',
     ]) {
       expect(names).toContain(expected);
     }
@@ -212,5 +215,24 @@ describe('MCP server', () => {
     });
     expect(result.isError).toBe(true);
     expect(result.text).toContain('read-only');
+  });
+
+  it('disables session/write tools in read-only mode (C2)', async () => {
+    const guarded: Array<[string, Record<string, unknown>]> = [
+      ['load_budget', { budgetId: 'some-budget-id' }],
+      ['sync', {}],
+      [
+        'import_budget',
+        { base64: Buffer.from('not-a-budget').toString('base64') },
+      ],
+      ['run_bank_sync', {}],
+    ];
+    for (const [name, args] of guarded) {
+      const result = await callTool(readonlyClient, name, args);
+      expect(result.isError, `${name} should be blocked`).toBe(true);
+      expect(result.text, `${name} should explain read-only`).toContain(
+        'read-only',
+      );
+    }
   });
 });
