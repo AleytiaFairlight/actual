@@ -9,6 +9,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ActualClient, getConnectionConfigFromEnv } from './actual';
 import { createActualMcpServer } from './server';
+import {
+  BUDGET_MAX_BYTES,
+  decodeBase64Capped,
+  STATEMENT_MAX_BYTES,
+} from './tools';
 
 declare global {
   var IS_TESTING: boolean;
@@ -234,5 +239,24 @@ describe('MCP server', () => {
         'read-only',
       );
     }
+  });
+
+  it('caps base64 import payload sizes (C4)', () => {
+    expect(STATEMENT_MAX_BYTES).toBe(25 * 1024 * 1024);
+    expect(BUDGET_MAX_BYTES).toBe(200 * 1024 * 1024);
+
+    const hello = Buffer.from('hello').toString('base64');
+    expect(decodeBase64Capped(hello, 1024).toString()).toBe('hello');
+
+    const atCap = Buffer.alloc(1024, 0x62).toString('base64');
+    expect(decodeBase64Capped(atCap, 1024).length).toBe(1024);
+
+    const oversized = Buffer.alloc(2048, 0x61).toString('base64');
+    expect(() =>
+      decodeBase64Capped(oversized, 1024, 'Statement payload'),
+    ).toThrow('Statement payload exceeds the maximum size of 1024 bytes.');
+    expect(() =>
+      decodeBase64Capped(oversized, 1024, 'Budget import payload'),
+    ).toThrow('Budget import payload exceeds the maximum size of 1024 bytes.');
   });
 });

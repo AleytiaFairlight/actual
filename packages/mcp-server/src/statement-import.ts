@@ -28,6 +28,20 @@ import {
  * documented best-effort default that callers can override field by field.
  */
 
+/**
+ * Size caps for statement inputs (C4): caller-supplied statements are
+ * untrusted input, so every entry point is bounded before/during parsing —
+ * base64 payloads in tools.ts, statement files here, CSV records/rows
+ * below, and PDF pages in pdf-lines.ts. 25 MiB is far above a year of
+ * wallet transactions while keeping a hostile payload from exhausting
+ * memory. `STATEMENT_MAX_BYTES` is also re-exported from tools.ts.
+ */
+export const STATEMENT_MAX_BYTES = 25 * 1024 * 1024;
+/** Per-record CSV size cap passed to csv-parse as `max_record_size`. */
+export const STATEMENT_MAX_RECORD_BYTES = 1_000_000;
+/** Maximum number of CSV data rows accepted from one statement. */
+export const STATEMENT_MAX_ROWS = 100_000;
+
 export type StatementFormat =
   | 'auto'
   | 'gcash'
@@ -266,7 +280,17 @@ export function parseStatementCsv(
     skip_empty_lines: true,
     relax_column_count: true,
     trim: true,
+    // Bound a single record so one giant field cannot exhaust memory
+    // during the synchronous parse. csv-parse 7 has no row-count option,
+    // so the row cap is enforced right after parsing below.
+    max_record_size: STATEMENT_MAX_RECORD_BYTES,
   });
+
+  if (rows.length > STATEMENT_MAX_ROWS) {
+    throw new Error(
+      `Statement exceeds the maximum of ${STATEMENT_MAX_ROWS} rows.`,
+    );
+  }
 
   if (rows.length === 0) {
     return { transactions: [], format: options.format ?? 'generic' };
@@ -588,6 +612,12 @@ export async function parseStatementFile(
   statement?: ParsedPdfStatement;
 }> {
   const confinedPath = await resolveConfinedImportPath(filepath);
+  const stat = await fs.stat(confinedPath);
+  if (stat.size > STATEMENT_MAX_BYTES) {
+    throw new Error(
+      `Statement file exceeds the maximum size of ${STATEMENT_MAX_BYTES} bytes.`,
+    );
+  }
   const bytes = await fs.readFile(confinedPath);
   if (confinedPath.toLowerCase().endsWith('.pdf') || isPdfBytes(bytes)) {
     return parseStatementPdf(bytes);

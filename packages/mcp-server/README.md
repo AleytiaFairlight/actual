@@ -201,6 +201,9 @@ History" CSV, GoTyme via e-statement PDFs, Maya via in-app exports).
   is unset, `filepath` is unrestricted — that is only safe for the
   operator-trusted local stdio transport; set it whenever the server is
   reachable by anyone else (e.g. HTTP).
+- Import payloads are size-capped: statement base64/files 25 MiB, budget
+  imports 200 MiB, CSV records 1 MB with at most 100k rows, statement PDFs
+  at most 200 pages.
 - stdio is local-only; the HTTP transport binds to `127.0.0.1`, refuses to
   start without `ACTUAL_MCP_HTTP_TOKEN`, and requires that bearer token on
   every request. Keep it on loopback (or behind a TLS reverse proxy) if you

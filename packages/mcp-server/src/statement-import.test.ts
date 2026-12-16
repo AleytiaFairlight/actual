@@ -10,6 +10,9 @@ import {
   parseStatementFile,
   resolveConfinedImportPath,
   resolveMapping,
+  STATEMENT_MAX_BYTES,
+  STATEMENT_MAX_RECORD_BYTES,
+  STATEMENT_MAX_ROWS,
 } from './statement-import';
 
 function errorMessageOf(fn: () => unknown): string {
@@ -289,6 +292,50 @@ describe('resolveConfinedImportPath (C3)', () => {
       } else {
         process.env.ACTUAL_MCP_IMPORT_DIR = previous;
       }
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('statement size caps (C4)', () => {
+  it('rejects a CSV record larger than max_record_size', () => {
+    const bigField = 'x'.repeat(STATEMENT_MAX_RECORD_BYTES + 1);
+    const csv = [
+      'Date,Amount,Description',
+      `2026-01-01,-1.00,${bigField}`,
+    ].join('\n');
+    expect(() =>
+      parseStatementCsv(csv, {
+        format: 'generic',
+        amountColumn: 'Amount',
+        payeeColumn: 'Description',
+      }),
+    ).toThrow(/Max Record Size/);
+  });
+
+  it('rejects a CSV with more than the maximum number of rows', () => {
+    const csv = [
+      'Date,Amount',
+      ...Array.from({ length: STATEMENT_MAX_ROWS + 1 }, () =>
+        '2026-01-01,-1.00',
+      ),
+    ].join('\n');
+    expect(() =>
+      parseStatementCsv(csv, { format: 'generic', amountColumn: 'Amount' }),
+    ).toThrow(new RegExp(`maximum of ${STATEMENT_MAX_ROWS} rows`));
+  });
+
+  it('rejects a statement file larger than STATEMENT_MAX_BYTES', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-import-'));
+    try {
+      const file = path.join(root, 'big.csv');
+      await fs.writeFile(file, Buffer.alloc(STATEMENT_MAX_BYTES + 1, 0x61));
+      await expect(parseStatementFile(file)).rejects.toThrow(
+        new RegExp(
+          `maximum size of ${STATEMENT_MAX_BYTES} bytes`,
+        ),
+      );
+    } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
