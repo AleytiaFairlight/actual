@@ -9,6 +9,7 @@ import {
   parseStatementCsv,
   parseStatementFile,
   parseStatementPdf,
+  resolveConfinedImportPath,
 } from './statement-import';
 
 /**
@@ -180,8 +181,15 @@ export function registerTools(server: McpServer, options: ToolOptions) {
         if (!filepath && !base64) {
           throw new Error('Provide either `filepath` or `base64`.');
         }
+        // `filepath` imports are confined to ACTUAL_MCP_IMPORT_DIR when
+        // the operator sets it (see resolveConfinedImportPath); the
+        // import_statement tool gets the same confinement via
+        // parseStatementFile.
+        const confinedFilepath = filepath
+          ? await resolveConfinedImportPath(filepath)
+          : undefined;
         const result = await api.importBudget(
-          filepath ?? Buffer.from(base64 as string, 'base64'),
+          confinedFilepath ?? Buffer.from(base64 as string, 'base64'),
           { type, filename },
         );
         return result;

@@ -35,6 +35,7 @@ All configuration comes from environment variables (the same ones
 | `ACTUAL_BUDGET_SYNC_ID`   | Budget to open (file id locally, sync id on the server)        |
 | `ACTUAL_BUDGET_PASSWORD`  | Password of an encrypted server budget                         |
 | `ACTUAL_MCP_READONLY`     | `1` disables every write tool                                  |
+| `ACTUAL_MCP_IMPORT_DIR`   | Confine `filepath` imports (`import_statement`, `import_budget`) to this directory |
 | `ACTUAL_MCP_VERBOSE`      | `1` restores loot-core's verbose logging (stderr)              |
 | `ACTUAL_MCP_TLS_INSECURE` | `1` accepts self-signed TLS certs (self-hosted servers)        |
 | `ACTUAL_MCP_HTTP_PORT`    | Serve streamable HTTP on this port instead of stdio            |
@@ -194,10 +195,17 @@ History" CSV, GoTyme via e-statement PDFs, Maya via in-app exports).
 ## Security
 
 - In read-only mode (`ACTUAL_MCP_READONLY=1`) every write tool is disabled.
+- `filepath` arguments to `import_statement` / `import_budget` are confined
+  to `ACTUAL_MCP_IMPORT_DIR` (realpath-resolved, symlinks included) when
+  that variable is set, and parse errors never echo file contents. When it
+  is unset, `filepath` is unrestricted — that is only safe for the
+  operator-trusted local stdio transport; set it whenever the server is
+  reachable by anyone else (e.g. HTTP).
 - stdio is local-only; the HTTP transport binds to `127.0.0.1`, refuses to
   start without `ACTUAL_MCP_HTTP_TOKEN`, and requires that bearer token on
   every request. Keep it on loopback (or behind a TLS reverse proxy) if you
   expose it remotely.
+
 - Anyone with access to the server has the same power as the budget owner:
   the same trust model as the Actual API itself.
 
