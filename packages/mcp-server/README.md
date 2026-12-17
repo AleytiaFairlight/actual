@@ -38,6 +38,8 @@ All configuration comes from environment variables (the same ones
 | `ACTUAL_MCP_VERBOSE`      | `1` restores loot-core's verbose logging (stderr)              |
 | `ACTUAL_MCP_TLS_INSECURE` | `1` accepts self-signed TLS certs (self-hosted servers)        |
 | `ACTUAL_MCP_HTTP_PORT`    | Serve streamable HTTP on this port instead of stdio            |
+| `ACTUAL_MCP_HTTP_TOKEN`   | Bearer token required in HTTP mode (server refuses to start without it) |
+| `ACTUAL_MCP_MAX_BODY_BYTES` | Max HTTP request body in bytes (default `10485760` = 10 MiB) |
 
 Without `ACTUAL_BUDGET_SYNC_ID` the most recently opened budget is loaded
 automatically.
@@ -87,9 +89,17 @@ Server mode:
 
 ```bash
 ACTUAL_SERVER_URL=http://localhost:5006 ACTUAL_PASSWORD=... \
+ACTUAL_MCP_HTTP_TOKEN=$(openssl rand -hex 32) \
   node packages/mcp-server/dist/index.cjs --http-port 3000
 # endpoint: http://127.0.0.1:3000/mcp
+# every request must send: Authorization: Bearer <ACTUAL_MCP_HTTP_TOKEN>
 ```
+
+HTTP mode fails closed: without `ACTUAL_MCP_HTTP_TOKEN` the server refuses to
+start. It binds to `127.0.0.1` only, requires the bearer token on every
+request (including `GET`), rejects non-loopback `Host`/`Origin` headers
+(DNS-rebinding protection), and caps request bodies at 10 MiB by default
+(`ACTUAL_MCP_MAX_BODY_BYTES`).
 
 ## Tool overview
 
@@ -181,8 +191,10 @@ History" CSV, GoTyme via e-statement PDFs, Maya via in-app exports).
 ## Security
 
 - In read-only mode (`ACTUAL_MCP_READONLY=1`) every write tool is disabled.
-- stdio is local-only; the HTTP transport binds to `127.0.0.1` — put a
-  reverse proxy with auth in front if you expose it remotely.
+- stdio is local-only; the HTTP transport binds to `127.0.0.1`, refuses to
+  start without `ACTUAL_MCP_HTTP_TOKEN`, and requires that bearer token on
+  every request. Keep it on loopback (or behind a TLS reverse proxy) if you
+  expose it remotely.
 - Anyone with access to the server has the same power as the budget owner:
   the same trust model as the Actual API itself.
 
