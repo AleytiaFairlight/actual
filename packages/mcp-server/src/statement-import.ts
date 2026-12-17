@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 
 import { parse as csvParse } from 'csv-parse/sync';
 
@@ -26,6 +27,20 @@ import {
  * Column layouts drift between app versions, so every preset is a
  * documented best-effort default that callers can override field by field.
  */
+
+/**
+ * Size caps for statement inputs (C4): caller-supplied statements are
+ * untrusted input, so every entry point is bounded before/during parsing —
+ * base64 payloads in tools.ts, statement files here, CSV records/rows
+ * below, and PDF pages in pdf-lines.ts. 25 MiB is far above a year of
+ * wallet transactions while keeping a hostile payload from exhausting
+ * memory. `STATEMENT_MAX_BYTES` is also re-exported from tools.ts.
+ */
+export const STATEMENT_MAX_BYTES = 25 * 1024 * 1024;
+/** Per-record CSV size cap passed to csv-parse as `max_record_size`. */
+export const STATEMENT_MAX_RECORD_BYTES = 1_000_000;
+/** Maximum number of CSV data rows accepted from one statement. */
+export const STATEMENT_MAX_ROWS = 100_000;
 
 export type StatementFormat =
   | 'auto'
@@ -160,7 +175,7 @@ const DATE_FORMATS = new Map<string, (value: string) => string>([
 function parseYearFirstDate(value: string): string {
   const match = value.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (!match) {
-    throw new Error(`Cannot parse date: ${value}`);
+    throw new Error('Could not parse date value in the statement file.');
   }
   return formatDate(match[1], match[2], match[3]);
 }
@@ -168,7 +183,7 @@ function parseYearFirstDate(value: string): string {
 function parseDayFirstDate(value: string): string {
   const match = value.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
   if (!match) {
-    throw new Error(`Cannot parse date: ${value}`);
+    throw new Error('Could not parse date value in the statement file.');
   }
   return formatDate(match[3], match[2], match[1]);
 }
@@ -176,7 +191,7 @@ function parseDayFirstDate(value: string): string {
 function parseMonthFirstDate(value: string): string {
   const match = value.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
   if (!match) {
-    throw new Error(`Cannot parse date: ${value}`);
+    throw new Error('Could not parse date value in the statement file.');
   }
   return formatDate(match[3], match[1], match[2]);
 }
@@ -203,7 +218,7 @@ function parseDate(value: string, format?: string): string {
       // try the next one
     }
   }
-  throw new Error(`Cannot parse date: ${value}`);
+  throw new Error('Could not parse date value in the statement file.');
 }
 
 function parseMoney(value: string): number | null {
@@ -265,7 +280,17 @@ export function parseStatementCsv(
     skip_empty_lines: true,
     relax_column_count: true,
     trim: true,
+    // Bound a single record so one giant field cannot exhaust memory
+    // during the synchronous parse. csv-parse 7 has no row-count option,
+    // so the row cap is enforced right after parsing below.
+    max_record_size: STATEMENT_MAX_RECORD_BYTES,
   });
+
+  if (rows.length > STATEMENT_MAX_ROWS) {
+    throw new Error(
+      `Statement exceeds the maximum of ${STATEMENT_MAX_ROWS} rows.`,
+    );
+  }
 
   if (rows.length === 0) {
     return { transactions: [], format: options.format ?? 'generic' };
@@ -298,16 +323,19 @@ export function parseStatementCsv(
   const amountColumn = autoDetect(mapping.amountColumn, ['amount']);
   const referenceColumn = autoDetect(mapping.referenceColumn, ['reference id', 'reference', 'transaction id']);
 
+  // Errors deliberately do not echo the header row (or any other file
+  // contents): the caller may be a remote MCP client, and parse errors
+  // must not become a way to read back arbitrary file contents.
   if (!dateColumn) {
     throw new Error(
-      `Could not find a date column in the CSV. Header: ${header.join(', ')}. Pass dateColumn to point at the right column.`,
+      'Could not find a date column in the CSV statement. Pass dateColumn to point at the right column.',
     );
   }
 
   const hasAmount = Boolean(amountColumn || (debitColumn && creditColumn));
   if (!hasAmount) {
     throw new Error(
-      `Could not find amount columns in the CSV. Header: ${header.join(', ')}. Pass amountColumn, or debitColumn and creditColumn.`,
+      'Could not find amount columns in the CSV statement. Pass amountColumn, or debitColumn and creditColumn.',
     );
   }
 
@@ -404,9 +432,10 @@ export function mayaSavingsToTransactions(
   for (const row of statement.transactions) {
     expected += row.amount;
     if (Math.abs(expected - row.runningBalance) > 0.02) {
+      // No row values (date, details, balances) in the message: parse
+      // errors must not echo statement contents back to the caller.
       throw new Error(
-        `Maya Savings running-balance mismatch at ${row.date} "${row.details}": ` +
-          `expected ${expected.toFixed(2)}, statement shows ${row.runningBalance.toFixed(2)}`,
+        'Maya Savings running-balance mismatch: statement rows do not reconcile to the running balances.',
       );
     }
   }
@@ -449,9 +478,10 @@ export function mayaCreditCardToTransactions(
     // A negative ending balance (overpayment) is shown as 0.00 due.
     const expectedDue = Math.max(0, sum);
     if (Math.abs(expectedDue - statement.totalDue) > 0.05) {
+      // No balance values in the message: parse errors must not echo
+      // statement contents back to the caller.
       throw new Error(
-        `Maya Credit Card balance mismatch: previous ${statement.previousBalance} + rows = ${sum.toFixed(2)}, ` +
-          `statement total due is ${statement.totalDue}`,
+        'Maya Credit Card balance mismatch: previous balance plus rows does not reconcile to the total due.',
       );
     }
   }
@@ -531,9 +561,47 @@ export function isPdfBytes(buffer: Uint8Array): boolean {
 }
 
 /**
+ * Confines a caller-supplied `filepath` import argument to the directory
+ * the operator configured in `ACTUAL_MCP_IMPORT_DIR`.
+ *
+ * When the env var is set, both the import directory and the file are
+ * realpath-resolved (so symlinks escaping the directory are caught) and
+ * the file must live under the import directory; the resolved path is
+ * returned for the caller to read. When the env var is unset the path is
+ * returned unchanged: a stdio server is an operator-trusted local process
+ * and its operator already controls the machine, but operators exposing
+ * the server remotely (e.g. HTTP transport) should set
+ * `ACTUAL_MCP_IMPORT_DIR` so MCP callers can only import files from that
+ * directory. Parse errors never echo file contents either way.
+ */
+export async function resolveConfinedImportPath(
+  filepath: string,
+  importDir: string | undefined = process.env.ACTUAL_MCP_IMPORT_DIR,
+): Promise<string> {
+  if (!importDir) {
+    return filepath;
+  }
+  const [realImportDir, realFilepath] = await Promise.all([
+    fs.realpath(importDir),
+    fs.realpath(filepath),
+  ]);
+  const prefix = realImportDir.endsWith(path.sep)
+    ? realImportDir
+    : `${realImportDir}${path.sep}`;
+  if (realFilepath !== realImportDir && !realFilepath.startsWith(prefix)) {
+    throw new Error(
+      'Import filepath is outside ACTUAL_MCP_IMPORT_DIR; refusing to read it.',
+    );
+  }
+  return realFilepath;
+}
+
+/**
  * Reads a statement file from disk and parses it. Supported formats:
  * e-statement PDFs (GoTyme, Maya Savings, Maya Credit Card; `.pdf`,
  * auto-detected by content), plus `.csv`/`.tsv` transaction exports.
+ * The file is confined to `ACTUAL_MCP_IMPORT_DIR` when that env var is
+ * set (see `resolveConfinedImportPath`).
  */
 export async function parseStatementFile(
   filepath: string,
@@ -543,8 +611,15 @@ export async function parseStatementFile(
   format: string;
   statement?: ParsedPdfStatement;
 }> {
-  const bytes = await fs.readFile(filepath);
-  if (filepath.toLowerCase().endsWith('.pdf') || isPdfBytes(bytes)) {
+  const confinedPath = await resolveConfinedImportPath(filepath);
+  const stat = await fs.stat(confinedPath);
+  if (stat.size > STATEMENT_MAX_BYTES) {
+    throw new Error(
+      `Statement file exceeds the maximum size of ${STATEMENT_MAX_BYTES} bytes.`,
+    );
+  }
+  const bytes = await fs.readFile(confinedPath);
+  if (confinedPath.toLowerCase().endsWith('.pdf') || isPdfBytes(bytes)) {
     return parseStatementPdf(bytes);
   }
   return parseStatementCsv(bytes.toString('utf-8'), options);

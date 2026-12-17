@@ -1,8 +1,13 @@
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
+/** Maximum PDF pages accepted from a caller-supplied statement (C4). */
+export const PDF_MAX_PAGES = 200;
+
 /**
  * Extracts per-line text from a PDF. Lines are grouped by their y position
  * (in stream order) so cells stay together, mirroring the visual layout.
+ * PDFs with more than `PDF_MAX_PAGES` pages are rejected before any page
+ * is parsed, so a hostile payload cannot make extraction loop unbounded.
  */
 export async function extractPdfLines(buffer: Uint8Array): Promise<string[]> {
   const doc = await getDocument({
@@ -16,6 +21,9 @@ export async function extractPdfLines(buffer: Uint8Array): Promise<string[]> {
 
   const lines: string[] = [];
   try {
+    if (doc.numPages > PDF_MAX_PAGES) {
+      throw new Error(`PDF exceeds the maximum of ${PDF_MAX_PAGES} pages.`);
+    }
     for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
       const page = await doc.getPage(pageNumber);
       const content = await page.getTextContent();

@@ -9,6 +9,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ActualClient, getConnectionConfigFromEnv } from './actual';
 import { createActualMcpServer } from './server';
+import {
+  BUDGET_MAX_BYTES,
+  decodeBase64Capped,
+  STATEMENT_MAX_BYTES,
+} from './tools';
 
 declare global {
   var IS_TESTING: boolean;
@@ -127,6 +132,9 @@ describe('MCP server', () => {
       'run_query',
       'import_statement',
       'run_bank_sync',
+      'load_budget',
+      'sync',
+      'import_budget',
     ]) {
       expect(names).toContain(expected);
     }
@@ -212,5 +220,43 @@ describe('MCP server', () => {
     });
     expect(result.isError).toBe(true);
     expect(result.text).toContain('read-only');
+  });
+
+  it('disables session/write tools in read-only mode (C2)', async () => {
+    const guarded: Array<[string, Record<string, unknown>]> = [
+      ['load_budget', { budgetId: 'some-budget-id' }],
+      ['sync', {}],
+      [
+        'import_budget',
+        { base64: Buffer.from('not-a-budget').toString('base64') },
+      ],
+      ['run_bank_sync', {}],
+    ];
+    for (const [name, args] of guarded) {
+      const result = await callTool(readonlyClient, name, args);
+      expect(result.isError, `${name} should be blocked`).toBe(true);
+      expect(result.text, `${name} should explain read-only`).toContain(
+        'read-only',
+      );
+    }
+  });
+
+  it('caps base64 import payload sizes (C4)', () => {
+    expect(STATEMENT_MAX_BYTES).toBe(25 * 1024 * 1024);
+    expect(BUDGET_MAX_BYTES).toBe(200 * 1024 * 1024);
+
+    const hello = Buffer.from('hello').toString('base64');
+    expect(decodeBase64Capped(hello, 1024).toString()).toBe('hello');
+
+    const atCap = Buffer.alloc(1024, 0x62).toString('base64');
+    expect(decodeBase64Capped(atCap, 1024).length).toBe(1024);
+
+    const oversized = Buffer.alloc(2048, 0x61).toString('base64');
+    expect(() =>
+      decodeBase64Capped(oversized, 1024, 'Statement payload'),
+    ).toThrow('Statement payload exceeds the maximum size of 1024 bytes.');
+    expect(() =>
+      decodeBase64Capped(oversized, 1024, 'Budget import payload'),
+    ).toThrow('Budget import payload exceeds the maximum size of 1024 bytes.');
   });
 });

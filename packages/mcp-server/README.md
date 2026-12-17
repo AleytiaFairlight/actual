@@ -35,6 +35,7 @@ All configuration comes from environment variables (the same ones
 | `ACTUAL_BUDGET_SYNC_ID`   | Budget to open (file id locally, sync id on the server)        |
 | `ACTUAL_BUDGET_PASSWORD`  | Password of an encrypted server budget                         |
 | `ACTUAL_MCP_READONLY`     | `1` disables every write tool                                  |
+| `ACTUAL_MCP_IMPORT_DIR`   | Confine `filepath` imports (`import_statement`, `import_budget`) to this directory |
 | `ACTUAL_MCP_VERBOSE`      | `1` restores loot-core's verbose logging (stderr)              |
 | `ACTUAL_MCP_TLS_INSECURE` | `1` accepts self-signed TLS certs (self-hosted servers)        |
 | `ACTUAL_MCP_HTTP_PORT`    | Serve streamable HTTP on this port instead of stdio            |
@@ -107,7 +108,7 @@ Amounts are **integers in minor units** (₱125.50 → `12550`); the
 `amount_to_integer` / `integer_to_amount` tools convert both ways. Entities are
 referenced by their UUID ids; `get_id_by_name` resolves names to ids.
 
-**Read** — `list_budgets`, `load_budget`, `get_accounts`,
+**Read** — `list_budgets`, `get_accounts`,
 `get_account_balance`, `get_account_groups`, `get_transactions`,
 `get_categories`, `get_category_groups`, `get_payees`, `get_common_payees`,
 `get_rules`, `get_payee_rules`, `get_schedules`, `get_schedule_dates`,
@@ -115,10 +116,13 @@ referenced by their UUID ids; `get_id_by_name` resolves names to ids.
 `get_category_template_amount`, `get_category_automations`,
 `get_category_automation_cleanup`, `get_automation_cleanup_groups`, `get_note`,
 `get_preferences`, `get_dashboard_pages`, `get_dashboard_widgets`,
-`get_server_version`, `get_id_by_name`, `sync`, `export_budget`,
-`import_budget`, `run_query` (generic AQL).
+`get_server_version`, `get_id_by_name`, `export_budget`,
+`run_query` (generic AQL).
 
-**Write** — `create/update/delete` for accounts, account groups, categories,
+**Write** — `load_budget` (switching the session budget is treated as a
+write, so it is also disabled in read-only mode and cannot escape an
+operator-pinned `ACTUAL_BUDGET_SYNC_ID`), `sync`, `import_budget`,
+`create/update/delete` for accounts, account groups, categories,
 category groups, payees, rules, schedules, tags; `add_transactions`,
 `import_transactions`, `update_transaction`, `delete_transaction`,
 `merge_transactions`, `merge_payees`, `close_account`, `reopen_account`,
@@ -191,10 +195,20 @@ History" CSV, GoTyme via e-statement PDFs, Maya via in-app exports).
 ## Security
 
 - In read-only mode (`ACTUAL_MCP_READONLY=1`) every write tool is disabled.
+- `filepath` arguments to `import_statement` / `import_budget` are confined
+  to `ACTUAL_MCP_IMPORT_DIR` (realpath-resolved, symlinks included) when
+  that variable is set, and parse errors never echo file contents. When it
+  is unset, `filepath` is unrestricted — that is only safe for the
+  operator-trusted local stdio transport; set it whenever the server is
+  reachable by anyone else (e.g. HTTP).
+- Import payloads are size-capped: statement base64/files 25 MiB, budget
+  imports 200 MiB, CSV records 1 MB with at most 100k rows, statement PDFs
+  at most 200 pages.
 - stdio is local-only; the HTTP transport binds to `127.0.0.1`, refuses to
   start without `ACTUAL_MCP_HTTP_TOKEN`, and requires that bearer token on
   every request. Keep it on loopback (or behind a TLS reverse proxy) if you
   expose it remotely.
+
 - Anyone with access to the server has the same power as the budget owner:
   the same trust model as the Actual API itself.
 

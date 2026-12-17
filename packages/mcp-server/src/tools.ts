@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+
 import * as api from '@actual-app/api';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
@@ -9,7 +11,42 @@ import {
   parseStatementCsv,
   parseStatementFile,
   parseStatementPdf,
+  resolveConfinedImportPath,
+  STATEMENT_MAX_BYTES,
 } from './statement-import';
+
+export { STATEMENT_MAX_BYTES };
+
+/**
+ * Maximum decoded size of a budget import payload (C4). Budget exports
+ * (zip files, incl. YNAB conversions) legitimately run far larger than a
+ * statement, hence the larger cap than `STATEMENT_MAX_BYTES` (25 MiB,
+ * defined in statement-import.ts and re-exported above).
+ */
+export const BUDGET_MAX_BYTES = 200 * 1024 * 1024;
+
+/**
+ * Decodes a caller-supplied base64 payload with a size cap (C4). The
+ * encoded length is checked before decoding (every 4 base64 chars encode
+ * at most 3 bytes, so an over-long string proves the decoded payload is
+ * over the cap) and the decoded length is checked again afterwards.
+ */
+export function decodeBase64Capped(
+  base64: string,
+  maxBytes: number,
+  label = 'Payload',
+): Buffer {
+  const compact = base64.replace(/\s+/g, '');
+  const maxBase64Length = Math.ceil(maxBytes / 3) * 4;
+  if (compact.length > maxBase64Length) {
+    throw new Error(`${label} exceeds the maximum size of ${maxBytes} bytes.`);
+  }
+  const bytes = Buffer.from(compact, 'base64');
+  if (bytes.length > maxBytes) {
+    throw new Error(`${label} exceeds the maximum size of ${maxBytes} bytes.`);
+  }
+  return bytes;
+}
 
 /**
  * Every tool exposed by the MCP server. Read tools mirror the
@@ -101,6 +138,10 @@ export function registerTools(server: McpServer, options: ToolOptions) {
     tool(options, async () => api.getBudgets()),
   );
 
+  // `load_budget` switches the session to another budget. That is a
+  // write-ish session mutation (and would escape an operator-pinned
+  // ACTUAL_BUDGET_SYNC_ID), so it is guarded like the other write tools:
+  // disabled in read-only mode.
   server.registerTool(
     'load_budget',
     {
@@ -110,7 +151,11 @@ export function registerTools(server: McpServer, options: ToolOptions) {
         budgetId: z.string().describe('Budget id to open.'),
       }),
     },
-    tool(options, async ({ budgetId }) => api.loadBudget(budgetId)),
+    tool(
+      options,
+      async ({ budgetId }) => api.loadBudget(budgetId),
+      guard(true),
+    ),
   );
 
   server.registerTool(
@@ -119,7 +164,7 @@ export function registerTools(server: McpServer, options: ToolOptions) {
       description:
         'Push local changes to the sync server (and pull remote ones). A no-op for purely local budgets.',
     },
-    tool(options, async () => api.sync()),
+    tool(options, async () => api.sync(), guard(true)),
   );
 
   server.registerTool(
@@ -163,19 +208,43 @@ export function registerTools(server: McpServer, options: ToolOptions) {
           .describe('Export type; inferred from the filename when omitted.'),
       }),
     },
-    tool(options, async ({ filepath, base64, filename, type }) => {
-      if (filepath && base64) {
-        throw new Error('Provide either `filepath` or `base64`, not both.');
-      }
-      if (!filepath && !base64) {
-        throw new Error('Provide either `filepath` or `base64`.');
-      }
-      const result = await api.importBudget(
-        filepath ?? Buffer.from(base64 as string, 'base64'),
-        { type, filename },
-      );
-      return result;
-    }),
+    tool(
+      options,
+      async ({ filepath, base64, filename, type }) => {
+        if (filepath && base64) {
+          throw new Error('Provide either `filepath` or `base64`, not both.');
+        }
+        if (!filepath && !base64) {
+          throw new Error('Provide either `filepath` or `base64`.');
+        }
+        // `filepath` imports are confined to ACTUAL_MCP_IMPORT_DIR when
+        // the operator sets it (see resolveConfinedImportPath); the
+        // import_statement tool gets the same confinement via
+        // parseStatementFile.
+        const confinedFilepath = filepath
+          ? await resolveConfinedImportPath(filepath)
+          : undefined;
+        if (confinedFilepath) {
+          const stat = await fs.stat(confinedFilepath);
+          if (stat.size > BUDGET_MAX_BYTES) {
+            throw new Error(
+              `Budget import file exceeds the maximum size of ${BUDGET_MAX_BYTES} bytes.`,
+            );
+          }
+        }
+        const result = await api.importBudget(
+          confinedFilepath ??
+            decodeBase64Capped(
+              base64 as string,
+              BUDGET_MAX_BYTES,
+              'Budget import payload',
+            ),
+          { type, filename },
+        );
+        return result;
+      },
+      guard(true),
+    ),
   );
 
   // ---------------------------------------------------------------------
@@ -1216,8 +1285,11 @@ export function registerTools(server: McpServer, options: ToolOptions) {
         accountId: z.string().optional(),
       }),
     },
-    tool(options, async ({ accountId }) =>
-      accountId ? api.runBankSync({ accountId }) : api.runBankSync(),
+    tool(
+      options,
+      async ({ accountId }) =>
+        accountId ? api.runBankSync({ accountId }) : api.runBankSync(),
+      guard(true),
     ),
   );
 
@@ -1317,7 +1389,11 @@ export function registerTools(server: McpServer, options: ToolOptions) {
         const parsed = filepath
           ? await parseStatementFile(filepath, { format, ...mapping })
           : await (async () => {
-              const bytes = Buffer.from(base64 as string, 'base64');
+              const bytes = decodeBase64Capped(
+                base64 as string,
+                STATEMENT_MAX_BYTES,
+                'Statement payload',
+              );
               if (isPdfBytes(bytes)) {
                 return parseStatementPdf(bytes);
               }
